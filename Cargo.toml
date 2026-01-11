@@ -1,0 +1,21 @@
+[package]
+name = "dacx750"
+version = "0.1.0"
+authors = ["Claude <claude@anthropic.com>"]
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Platform-agnostic Rust driver for DAC7750 and DAC8750 digital-to-analog converters"
+repository = "https://github.com/yourusername/dacx750"
+keywords = ["embedded", "embedded-hal", "dac", "spi", "no-std"]
+categories = ["embedded", "no-std", "hardware-support"]
+readme = "README.md"
+
+[dependencies]
+embedded-hal = "1.0"
+bitflags = "2.6"
+
+[dev-dependencies]
+embedded-hal-mock = "0.11"
+
+[features]
+default = []
