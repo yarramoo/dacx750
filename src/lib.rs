@@ -32,9 +32,12 @@
 #![deny(missing_docs)]
 #![deny(unsafe_code)]
 
+pub mod config;
+pub mod convert;
 pub mod error;
 pub mod registers;
 
+pub use config::Config;
 pub use error::Error;
 pub use registers::{DacVariant, OutputRange, StatusRegister};
 
@@ -44,8 +47,8 @@ use registers::{CommandFrame, ControlRegister, Register};
 /// DAC7750/DAC8750 driver
 pub struct Dacx750<SPI> {
     spi: SPI,
-    variant: DacVariant,
     control_reg: ControlRegister,
+    config: Config,
 }
 
 impl<SPI, SpiError> Dacx750<SPI>
@@ -65,8 +68,8 @@ where
     pub fn new(spi: SPI, variant: DacVariant) -> Result<Self, Error<SpiError>> {
         let mut dac = Self {
             spi,
-            variant,
             control_reg: ControlRegister::empty(),
+            config: Config::new(variant),
         };
 
         // Perform a reset
@@ -82,7 +85,22 @@ where
 
     /// Get the DAC variant
     pub const fn variant(&self) -> DacVariant {
-        self.variant
+        self.config.variant
+    }
+
+    /// Get the current configuration
+    pub const fn config(&self) -> &Config {
+        &self.config
+    }
+
+    /// Get the current output range (if configured)
+    pub const fn output_range(&self) -> Option<OutputRange> {
+        self.config.output_range()
+    }
+
+    /// Check if output is enabled
+    pub const fn is_output_enabled(&self) -> bool {
+        self.config.is_output_enabled()
     }
 
     /// Reset the device to power-on defaults
@@ -116,6 +134,10 @@ where
             self.control_reg |= ControlRegister::REXT;
         }
 
+        // Update config state
+        self.config.set_output_range(range);
+        self.config.internal_ref = internal_ref;
+
         self.write_control_register()
     }
 
@@ -130,6 +152,7 @@ where
         } else {
             self.control_reg &= !ControlRegister::OUTEN;
         }
+        self.config.output_enabled = enable;
         self.write_control_register()
     }
 
@@ -140,6 +163,7 @@ where
         } else {
             self.control_reg &= !ControlRegister::OUTEN_OC;
         }
+        self.config.overcurrent_protection = enable;
         self.write_control_register()
     }
 
@@ -150,6 +174,7 @@ where
         } else {
             self.control_reg &= !ControlRegister::THERM_EN;
         }
+        self.config.thermal_alarm = enable;
         self.write_control_register()
     }
 
@@ -160,6 +185,7 @@ where
         } else {
             self.control_reg &= !ControlRegister::CRC_EN;
         }
+        self.config.crc_enabled = enable;
         self.write_control_register()
     }
 
@@ -170,6 +196,7 @@ where
         } else {
             self.control_reg &= !ControlRegister::WDT_EN;
         }
+        self.config.watchdog_enabled = enable;
         self.write_control_register()
     }
 
@@ -183,12 +210,17 @@ where
     ///
     /// Error::InvalidValue if the value exceeds the maximum for this variant
     pub fn set_output(&mut self, value: u16) -> Result<(), Error<SpiError>> {
-        if value > self.variant.max_value() {
+        if value > self.config.variant.max_value() {
             return Err(Error::InvalidValue);
         }
 
         let frame = CommandFrame::new(Register::DacData.addr(), value);
-        self.write_frame(frame)
+        self.write_frame(frame)?;
+
+        // Track the last DAC code
+        self.config.set_last_dac_code(value);
+
+        Ok(())
     }
 
     /// Set the DAC output as a percentage (0.0 to 100.0)
@@ -205,9 +237,55 @@ where
             return Err(Error::InvalidValue);
         }
 
-        let max = self.variant.max_value() as f32;
+        let max = self.config.variant.max_value() as f32;
         let value = (percentage / 100.0 * max) as u16;
         self.set_output(value)
+    }
+
+    /// Set the DAC output in milliamps
+    ///
+    /// This method requires that the output range has been configured via `configure()`.
+    ///
+    /// # Arguments
+    ///
+    /// * `milliamps` - Desired current output in mA
+    ///
+    /// # Returns
+    ///
+    /// Error::InvalidRange if output range is not configured
+    /// Error::InvalidValue if current is outside the configured range
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// # use dacx750::{Dacx750, DacVariant, OutputRange};
+    /// # use embedded_hal::spi::SpiDevice;
+    /// # fn example<SPI: SpiDevice>(spi: SPI) -> Result<(), dacx750::Error<SPI::Error>> {
+    /// let mut dac = Dacx750::new(spi, DacVariant::Dac8750)?;
+    /// dac.configure(OutputRange::FourTo20mA, true)?;
+    ///
+    /// // Set output to 12mA
+    /// dac.set_output_milliamps(12.0)?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn set_output_milliamps(&mut self, milliamps: f32) -> Result<(), Error<SpiError>> {
+        let range = self.config.output_range().ok_or(Error::InvalidRange)?;
+
+        let code = convert::milliamps_to_dac_code(milliamps, range, self.config.variant)?;
+        self.set_output(code)
+    }
+
+    /// Get the current output in milliamps (last set value)
+    ///
+    /// Returns None if no output has been set or output range is not configured
+    pub fn get_output_milliamps(&self) -> Option<f32> {
+        self.config.current_output_milliamps()
+    }
+
+    /// Get the last DAC code that was written
+    pub const fn get_output_code(&self) -> Option<u16> {
+        self.config.last_dac_code()
     }
 
     /// Read the status register
